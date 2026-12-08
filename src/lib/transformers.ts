@@ -10,6 +10,14 @@ import {
 } from './api';
 import { getCpuPricePerCorePerHour, getMemoryPricePerGbPerHour } from './pricing';
 
+/**
+ * Per-workload CruiseKube mode:
+ * - enabled: Cruise — recommendations applied and disruption windows honored.
+ * - disruption-only: disruption windows honored, recommendations never applied.
+ * - recommend-only: recommendations computed only; disruption windows ignored.
+ */
+export type WorkloadMode = 'enabled' | 'recommend-only' | 'disruption-only';
+
 export interface FrontendWorkload {
   id: string;
   namespace: string;
@@ -34,7 +42,7 @@ export interface FrontendWorkload {
   lastUpdated: string;
   /** Unix timestamp (seconds) for tooltip / full date display. */
   updatedAt?: number;
-  mode: 'enabled' | 'recommend-only';
+  mode: WorkloadMode;
   critical: 'low' | 'medium' | 'high' | 'very-high';
   hasRecommendations: boolean;
   /** Disruption windows (cron in UTC) from overrides. */
@@ -433,7 +441,7 @@ export function transformWorkloadStatToFrontend(
     potentialDollars,
     reliabilityCostDollars,
     lastUpdated: formatTimeAgo(stat.updated_at),
-    mode: enabled ? 'enabled' : 'recommend-only',
+    mode: enabled ? 'enabled' : override?.overrides?.disruption_only ? 'disruption-only' : 'recommend-only',
     critical: mapEvictionRankingToCritical(evictionRanking),
     hasRecommendations,
     disruptionWindows,

@@ -61,6 +61,8 @@ export interface DisruptionWindow {
 export interface WorkloadOverridesEffective {
   eviction_ranking: number;
   enabled: boolean;
+  /** Honor disruption windows without applying CPU/memory recommendations. */
+  disruption_only?: boolean;
   disruption_windows?: DisruptionWindow[];
 }
 
@@ -75,6 +77,8 @@ export interface WorkloadOverrideInfo {
 export interface Overrides {
   eviction_ranking?: number;
   enabled?: boolean;
+  /** Honor disruption windows without applying CPU/memory recommendations. Ignored when enabled is true. */
+  disruption_only?: boolean;
   disruption_windows?: DisruptionWindow[];
 }
 
@@ -302,6 +306,8 @@ export interface WorkloadDetailDisruptionWindow {
 export interface WorkloadDetailConfig {
   criticalityLevel: string;
   cruiseEnabled: boolean;
+  /** True when disruption windows are honored but recommendations are not applied (Disruption-only mode). */
+  disruptionOnly?: boolean;
   disruptionSchedule: WorkloadDetailDisruptionWindow[];
   inDisruptionWindow: boolean;
   /** True if the workload has HPA on CPU or memory. */

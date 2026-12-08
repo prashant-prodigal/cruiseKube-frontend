@@ -351,6 +351,7 @@ function overridesFromDetail(d: WorkloadDetail): Overrides {
     eviction_ranking: rank,
     enabled: d.config.cruiseEnabled,
   };
+  if (d.config.disruptionOnly) o.disruption_only = true;
   if (windows.length > 0) o.disruption_windows = windows;
   return o;
 }
@@ -358,7 +359,11 @@ function overridesFromDetail(d: WorkloadDetail): Overrides {
 function applyOverridesToDetail(d: WorkloadDetail, overrides: Overrides): WorkloadDetail {
   const next = clone(d);
   if (overrides.enabled !== undefined) {
-    next.config = { ...next.config, cruiseEnabled: overrides.enabled };
+    next.config = {
+      ...next.config,
+      cruiseEnabled: overrides.enabled,
+      disruptionOnly: !overrides.enabled && !!overrides.disruption_only,
+    };
   }
   if (overrides.eviction_ranking !== undefined) {
     next.config = {

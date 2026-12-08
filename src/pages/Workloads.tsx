@@ -52,6 +52,7 @@ import {
   formatMemorySigned,
   moneySignedClass,
   mapCriticalToEvictionRanking,
+  WorkloadMode,
 } from "@/lib/transformers";
 import { PageShell } from "@/components/layout/PageShell";
 import { PageHeader } from "@/components/layout/PageHeader";
@@ -180,8 +181,12 @@ function WorkloadStatusIcons({ workload }: { workload: FrontendWorkload }) {
   const hasDisruptionWindows = asArray(workload.disruptionWindows).length > 0;
   const pdbDndMitigated = isPdbDndMitigatedForUi(workload);
   const disruptionLockClassName = pdbDndMitigated ? "text-success" : "text-destructive";
-  const disabledDescription = "Cruise is disabled for this workload (non-optimizable, HPA, GPU, etc.). Disruption windows are not applied;";
-  const recommendOnlyDescription = "Cruise is in recommend-only mode, so disruption windows are not used for consolidation;";
+  const recommendOnlyDescription = isWorkloadDisabled(workload)
+    ? "Right-sizing is not available for this workload (non-optimizable, HPA, GPU, etc.) and it is in recommend-only mode, so disruption windows are not used;"
+    : "Cruise is in recommend-only mode, so disruption windows are not used for consolidation;";
+  const enableWindowsHint = isWorkloadDisabled(workload)
+    ? "Switch to Disruption-only in Edit CruiseConfig to use scheduled windows."
+    : "Turn Cruise on, or switch to Disruption-only in Edit CruiseConfig, to use scheduled windows.";
   const statuses: Array<{
     key: string;
     show: boolean;
@@ -226,11 +231,9 @@ function WorkloadStatusIcons({ workload }: { workload: FrontendWorkload }) {
       key: "pdb",
       show: workload.blockingConsolidationPdb,
       title: "Pod Disruption Budget (PDB)",
-      description: isWorkloadDisabled(workload)
-        ? `${disabledDescription} PDB is shown as locked.`
-        : workload.mode !== "enabled"
-          ? `${recommendOnlyDescription} PDB is shown as locked. Turn Cruise on to use scheduled windows.`
-          : hasDisruptionWindows
+      description: workload.mode === "recommend-only"
+        ? `${recommendOnlyDescription} PDB is shown as locked. ${enableWindowsHint}`
+        : hasDisruptionWindows
             ? "Disruption windows are configured; during those windows the PDB is relaxed so nodes can consolidate. Outside the window the PDB still applies."
             : "PDB will block node consolidation. Add a disruption window in Edit CruiseConfig so consolidation can run during scheduled windows.",
       className: disruptionLockClassName,
@@ -240,11 +243,9 @@ function WorkloadStatusIcons({ workload }: { workload: FrontendWorkload }) {
       key: "dnd",
       show: workload.blockingConsolidationDoNotDisrupt,
       title: "Do-not-disrupt",
-      description: isWorkloadDisabled(workload)
-        ? `${disabledDescription} do-not-disrupt is shown as blocking.`
-        : workload.mode !== "enabled"
-          ? `${recommendOnlyDescription} do-not-disrupt is shown as blocking. Turn Cruise on to use scheduled windows.`
-          : hasDisruptionWindows
+      description: workload.mode === "recommend-only"
+        ? `${recommendOnlyDescription} do-not-disrupt is shown as blocking. ${enableWindowsHint}`
+        : hasDisruptionWindows
             ? "Disruption windows are configured; during those windows the do-not-disrupt annotation is lifted so nodes can consolidate. Outside the window it still applies."
             : "Do-not-disrupt will block node consolidation. Add a disruption window in Edit CruiseConfig so consolidation can run during scheduled windows.",
       className: disruptionLockClassName,
@@ -291,13 +292,20 @@ function isWorkloadDisabled(workload: FrontendWorkload): boolean {
   );
 }
 
-/** Green / open PDB–DND icons only when Cruise is on, the row is optimizable, and disruption windows exist. */
+/** Green / open PDB–DND icons only when disruption windows are honored (Cruise or Disruption-only) and exist. */
 function isPdbDndMitigatedForUi(workload: FrontendWorkload): boolean {
-  return (
-    !isWorkloadDisabled(workload) &&
-    workload.mode === "enabled" &&
-    asArray(workload.disruptionWindows).length > 0
-  );
+  return honorsDisruptionWindows(workload.mode) && asArray(workload.disruptionWindows).length > 0;
+}
+
+/** Disruption windows are honored in Cruise and Disruption-only modes, never in Recommend. */
+function honorsDisruptionWindows(mode: WorkloadMode): boolean {
+  return mode === "enabled" || mode === "disruption-only";
+}
+
+function modeFromConfig(config: WorkloadDetail["config"]): WorkloadMode {
+  if (config.cruiseEnabled) return "enabled";
+  if (config.disruptionOnly) return "disruption-only";
+  return "recommend-only";
 }
 
 function getCriticalColor(critical: string): string {
@@ -347,7 +355,7 @@ function normalizeCritical(p: string): "low" | "medium" | "high" | "very-high" {
 }
 
 function workloadDetailToFrontend(d: WorkloadDetail): FrontendWorkload {
-  const mode = d.config.cruiseEnabled ? "enabled" : "recommend-only";
+  const mode = modeFromConfig(d.config);
   const critical = normalizeCritical(d.config.criticalityLevel);
   const c = d.constraints;
   const podAvgCpu = d.cpu.pod_current_avg ?? d.cpu.podCurrentAvg;
@@ -496,7 +504,7 @@ export default function Workloads() {
   const [sortDirection, setSortDirection] = useState<"asc" | "desc" | null>("desc");
   const [editWorkload, setEditWorkload] = useState<FrontendWorkload | null>(null);
   const [editCritical, setEditCritical] = useState<'low' | 'medium' | 'high' | 'very-high'>('medium');
-  const [editMode, setEditMode] = useState<'enabled' | 'recommend-only'>('recommend-only');
+  const [editMode, setEditMode] = useState<WorkloadMode>('recommend-only');
   const [editDisruptionWindows, setEditDisruptionWindows] = useState<{ startCron: string; endCron: string }[]>([]);
   const [selectedWorkloadIds, setSelectedWorkloadIds] = useState<Set<string>>(new Set());
 
@@ -564,7 +572,14 @@ export default function Workloads() {
             ...previous,
             workloadDetails: previous.workloadDetails.map((d) =>
               workloadIdForApi(d.workloadID) === workloadId
-                ? { ...d, config: { ...d.config, cruiseEnabled: overrides.enabled! } }
+                ? {
+                    ...d,
+                    config: {
+                      ...d.config,
+                      cruiseEnabled: overrides.enabled!,
+                      disruptionOnly: !overrides.enabled && !!overrides.disruption_only,
+                    },
+                  }
                 : d
             ),
           });
@@ -620,7 +635,15 @@ export default function Workloads() {
             ...previous,
             workloadDetails: previous.workloadDetails.map((d) =>
               targets.has(workloadIdForApi(d.workloadID))
-                ? { ...d, config: { ...d.config, cruiseEnabled: enabled } }
+                ? {
+                    ...d,
+                    config: {
+                      ...d.config,
+                      cruiseEnabled: enabled,
+                      // Batch updates merge server-side, so turning Cruise off keeps any Disruption-only setting.
+                      disruptionOnly: !enabled && !!d.config.disruptionOnly,
+                    },
+                  }
                 : d
             ),
           });
@@ -669,14 +692,15 @@ export default function Workloads() {
   const openEditModal = (workload: FrontendWorkload) => {
     setEditWorkload(workload);
     setEditCritical(workload.critical);
-    setEditMode(workload.mode);
+    setEditMode(isWorkloadDisabled(workload) && workload.mode === "enabled" ? "disruption-only" : workload.mode);
     setEditDisruptionWindows(workload.disruptionWindows ?? []);
   };
 
   const handleModeToggle = (workload: FrontendWorkload) => {
     if (isWorkloadDisabled(workload) || !selectedClusterId) return;
-    const newMode = workload.mode === "enabled" ? "recommend-only" : "enabled";
-    const cruiseEnabled = newMode === "enabled";
+    // The row switch toggles Cruise. Turning it off (or on from Disruption-only) clears
+    // Disruption-only; use Edit CruiseConfig to choose Disruption-only explicitly.
+    const cruiseEnabled = workload.mode !== "enabled";
     const apiWorkloadId = workloadIdForApi(workload.id);
     const overrides: Overrides = {
       eviction_ranking: mapCriticalToEvictionRanking(workload.critical),
@@ -703,6 +727,9 @@ export default function Workloads() {
       eviction_ranking: mapCriticalToEvictionRanking(editCritical),
       enabled: cruiseEnabled,
     };
+    if (editMode === "disruption-only") {
+      overrides.disruption_only = true;
+    }
     if (editDisruptionWindows.length > 0) {
       overrides.disruption_windows = editDisruptionWindows.map((w) => ({
         start_cron: w.startCron,
@@ -798,7 +825,7 @@ export default function Workloads() {
         }
 
         case "cruiseConfig": {
-          const modeOrder = (m: string) => (m === "enabled" ? 1 : 0);
+          const modeOrder = (m: string) => (m === "enabled" ? 2 : m === "disruption-only" ? 1 : 0);
           const criticalOrder = (p: string) => ({ "very-high": 3, high: 2, medium: 1, low: 0 }[p] ?? -1);
           const aMode = modeOrder(a.mode);
           const bMode = modeOrder(b.mode);
@@ -965,7 +992,7 @@ export default function Workloads() {
       <ul className="space-y-1 text-xs text-muted-foreground">
         <li>Workloads: rows currently shown in the table (after search and filters).</li>
         <li>Enabled: Cruise mode on (non-disabled rows), then cost optimised and reliability improved as count and estimated monthly total, separated by middots.</li>
-        <li>Disabled: recommend-only among non-disabled visible rows.</li>
+        <li>Disabled: recommend-only among non-disabled visible rows (Disruption-only rows are not counted).</li>
         <li>Non-optimizable: visible workloads that are not eligible for optimization (per server metadata or reason codes).</li>
       </ul>
     </div>
@@ -1124,6 +1151,7 @@ export default function Workloads() {
               >
                 <SelectItem value="all">All modes</SelectItem>
                 <SelectItem value="enabled">Cruise</SelectItem>
+                <SelectItem value="disruption-only">Disruption-only</SelectItem>
                 <SelectItem value="recommend-only">Recommend</SelectItem>
               </FilterSelect>
             </label>
@@ -1680,7 +1708,9 @@ export default function Workloads() {
                   <td className={`min-w-0 overflow-hidden ${index === 0 ? "border-t" : ""} border-l border-b border-border align-middle`}>
                     <div className="flex justify-center min-w-0" onClick={(e) => e.stopPropagation()}>
                       {isWorkloadDisabled(workload) ? (
-                        <span className="text-xs font-medium text-muted-foreground">Non-optimizable</span>
+                        <span className="text-xs font-medium text-muted-foreground">
+                          {honorsDisruptionWindows(workload.mode) ? "Disruption-only" : "Non-optimizable"}
+                        </span>
                       ) : (
                         <TooltipProvider>
                           <Tooltip>
@@ -1697,12 +1727,16 @@ export default function Workloads() {
                                   aria-label={workload.mode === "enabled" ? "Cruise on; click to switch to Recommend" : "Recommend; click to switch to Cruise"}
                                 />
                                 <span className={`text-xs ${workload.mode === "enabled" ? "text-success" : "text-muted-foreground"}`}>
-                                  {workload.mode === "enabled" ? "On" : "Off"}
+                                  {workload.mode === "enabled" ? "On" : workload.mode === "disruption-only" ? "Windows" : "Off"}
                                 </span>
                               </span>
                             </TooltipTrigger>
                             <TooltipContent>
-                              <p>When on, recommendations are auto-applied (Cruise). When off, recommend only. Click to toggle.</p>
+                              <p>
+                                When on, recommendations are auto-applied (Cruise). When off, recommend only.
+                                {workload.mode === "disruption-only" && " Currently Disruption-only: disruption windows are honored but recommendations are not applied."}
+                                {" "}Click to toggle; use Edit CruiseConfig for Disruption-only.
+                              </p>
                             </TooltipContent>
                           </Tooltip>
                         </TooltipProvider>
@@ -1715,7 +1749,7 @@ export default function Workloads() {
                         <span className={`text-xs font-medium ${getCriticalColor(isWorkloadDisabled(workload) ? "nonOptimizable" : workload.critical)}`}>
                           {isWorkloadDisabled(workload) ? "Non-optimizable" : formatCriticalLabel(workload.critical)}
                         </span>
-                        {!isWorkloadDisabled(workload) && asArray(workload.disruptionWindows).length > 0 && (
+                        {(!isWorkloadDisabled(workload) || honorsDisruptionWindows(workload.mode)) && asArray(workload.disruptionWindows).length > 0 && (
                           <TooltipProvider>
                             <Tooltip>
                               <TooltipTrigger asChild>
@@ -1746,7 +1780,7 @@ export default function Workloads() {
                             variant="ghost"
                             size="icon"
                             className="h-7 w-7 shrink-0 text-muted-foreground hover:text-foreground"
-                            disabled={isWorkloadDisabled(workload)}
+                            disabled={isWorkloadDisabled(workload) && !workload.blockingConsolidation}
                             aria-label={`Actions for ${workload.workload}`}
                           >
                             <MoreVertical className="h-4 w-4" />
@@ -1811,20 +1845,28 @@ export default function Workloads() {
             {editWorkload && (
               <div className="grid gap-4 py-4">
                 <div className="grid gap-2">
-                  <label className="text-sm font-medium">CruiseOn</label>
-                  <div className="flex items-center gap-3">
-                    <Switch
-                      checked={editMode === "enabled"}
-                      onCheckedChange={(checked) => setEditMode(checked ? "enabled" : "recommend-only")}
-                      disabled={updateOverrideMutation.isPending}
-                      aria-label="CruiseOn"
-                    />
-                    <span className="text-sm text-muted-foreground">
-                      {editMode === "enabled"
-                        ? "Recommendations will be applied to pods."
-                        : "Recommendations are only computed — never applied."}
-                    </span>
-                  </div>
+                  <label className="text-sm font-medium">Mode</label>
+                  <Select
+                    value={editMode}
+                    onValueChange={(v) => setEditMode(v as WorkloadMode)}
+                    disabled={updateOverrideMutation.isPending}
+                  >
+                    <SelectTrigger className="w-full" aria-label="Mode">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="recommend-only">Recommend</SelectItem>
+                      <SelectItem value="enabled" disabled={isWorkloadDisabled(editWorkload)}>Cruise</SelectItem>
+                      <SelectItem value="disruption-only">Disruption-only</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <p className="text-xs text-muted-foreground">
+                    {editMode === "enabled"
+                      ? "Recommendations will be applied to pods and disruption windows are honored."
+                      : editMode === "disruption-only"
+                        ? "CPU and memory are never changed. During disruption windows, PDBs and do-not-disrupt annotations are relaxed so nodes can consolidate."
+                        : "Recommendations are only computed — never applied. Disruption windows are not used."}
+                  </p>
                 </div>
                 <div className="grid gap-2">
                   <label className="text-sm font-medium">Critical</label>
@@ -1862,6 +1904,15 @@ export default function Workloads() {
                   disabled={updateOverrideMutation.isPending}
                   allowAdd={editWorkload.blockingConsolidation}
                 />
+                {editWorkload.blockingConsolidation && editDisruptionWindows.length > 0 && editMode === "recommend-only" && (
+                  <Alert variant="neutral">
+                    <Info className="h-4 w-4" />
+                    <AlertTitle>Windows are not used in Recommend mode</AlertTitle>
+                    <AlertDescription>
+                      Choose Cruise or Disruption-only for these disruption windows to take effect.
+                    </AlertDescription>
+                  </Alert>
+                )}
                 {!editWorkload.blockingConsolidation && (
                   <Alert variant="neutral">
                     <Info className="h-4 w-4" />
